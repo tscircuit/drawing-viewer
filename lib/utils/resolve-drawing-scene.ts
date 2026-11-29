@@ -7,6 +7,7 @@ import {
 } from "circuit-json-to-gltf"
 import { mat4 } from "gl-matrix"
 import { bufferFromDataURI, createSceneFromGLTF } from "poppygl"
+import { selectAssemblyBoardElements } from "./select-assembly-board-elements"
 
 type ExportedDrawingGltf = {
   buffers: { uri: string }[]
@@ -95,17 +96,10 @@ export async function resolveAssemblySceneParts(
       element.type === "cad_component" && element.is_on_folded_board === true,
   )
   for (const board of boards) {
-    const boardElements = circuitJson.filter((element) => {
-      if (!element.type.startsWith("pcb_") || element.type === "pcb_panel")
-        return false
-      if ("pcb_board_id" in element && element.pcb_board_id)
-        return element.pcb_board_id === board.pcb_board_id
-      return (
-        boards.length === 1 ||
-        ("subcircuit_id" in element &&
-          element.subcircuit_id === board.subcircuit_id)
-      )
-    })
+    const boardElements = selectAssemblyBoardElements(
+      circuitJson,
+      board.pcb_board_id,
+    )
     const boardModel = await exportDrawingGltf(boardElements, { foldPcbs })
     parts.push({
       pcb_board_id: board.pcb_board_id,
