@@ -35,6 +35,7 @@ export const DrawingViewer = ({
     circuitJson: CircuitJson
     resolveStaticAsset: DrawingViewerProps["resolveStaticAsset"]
     pages?: DrawingPageOutput[]
+    pageErrors?: Record<string, string>
     error?: string
   } | null>(null)
 
@@ -42,12 +43,51 @@ export const DrawingViewer = ({
     let cancelled = false
     setResult(null)
     void import("../utils/render-drawing-pages")
-      .then(({ renderDrawingPages }) =>
-        renderDrawingPages(circuitJson, { resolveStaticAsset }),
-      )
+      .then(async ({ renderDrawingPages }) => {
+        try {
+          const pages = await renderDrawingPages(circuitJson, {
+            resolveStaticAsset,
+          })
+          return { pages }
+        } catch (error: unknown) {
+          const drawingPageIds = [
+            ...new Set(
+              circuitJson
+                .filter((element) => element.type === "drawing_page")
+                .map((page) => page.drawing_page_id),
+            ),
+          ]
+          if (drawingPageIds.length <= 1) {
+            throw error
+          }
+          const pages: DrawingPageOutput[] = []
+          const pageErrors: Record<string, string> = {}
+          await Promise.all(
+            drawingPageIds.map(async (drawingPageId) => {
+              try {
+                const [rendered] = await renderDrawingPages(circuitJson, {
+                  drawingPageId,
+                  resolveStaticAsset,
+                })
+                if (rendered) pages.push(rendered)
+              } catch (pageError: unknown) {
+                pageErrors[drawingPageId] =
+                  pageError instanceof Error
+                    ? pageError.message
+                    : String(pageError)
+              }
+            }),
+          )
+          if (pages.length === 0) {
+            throw error
+          }
+          return { pages, pageErrors }
+        }
+      })
       .then(
-        (pages) => {
-          if (!cancelled) setResult({ circuitJson, resolveStaticAsset, pages })
+        (rendered) => {
+          if (!cancelled)
+            setResult({ circuitJson, resolveStaticAsset, ...rendered })
         },
         (error: unknown) => {
           if (!cancelled) {
@@ -79,14 +119,17 @@ export const DrawingViewer = ({
   const renderedPage = currentResult?.pages?.find(
     (page) => page.drawingPageId === activePageId,
   )
+  const activePageError =
+    currentResult?.error ??
+    (activePageId ? currentResult?.pageErrors?.[activePageId] : undefined)
 
   useEffect(() => {
     setSelectedPageId(activePageId)
   }, [activePageId])
 
   let content: ReactNode
-  if (currentResult?.error !== undefined) {
-    content = <p role="alert">{currentResult.error}</p>
+  if (activePageError !== undefined) {
+    content = <p role="alert">{activePageError}</p>
   } else if (!drawingPages.length) {
     content = <p role="status">No engineering drawings in this circuit.</p>
   } else if (!renderedPage) {

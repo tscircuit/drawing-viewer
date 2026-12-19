@@ -259,3 +259,88 @@ test("updates Classic F1 models when the resolver changes and reuses drawings wh
     dom.window.close()
   }
 }, 30000)
+
+test("allows viewing healthy drawing pages when another page fails to render", async () => {
+  const circuit = new RootCircuit()
+  circuit.add(
+    <assembly.device name="device">
+      <board name="carrier" width={10} height={8} />
+      <assembly.drawing.page
+        name="broken"
+        displayName="Broken sheet"
+        size="iso_a4"
+      >
+        <assembly.drawing.partview
+          partRef=".carrier"
+          direction="z+"
+          width={20}
+          height={15}
+        />
+      </assembly.drawing.page>
+      <assembly.drawing.page
+        name="healthy"
+        displayName="Healthy sheet"
+        size="iso_a4"
+      >
+        <assembly.drawing.partview
+          partRef=".carrier"
+          direction="y+"
+          width={20}
+          height={15}
+        />
+      </assembly.drawing.page>
+    </assembly.device>,
+  )
+  await circuit.renderUntilSettled()
+  const circuitJson = circuit.getCircuitJson()
+  const pages = circuitJson.filter((element) => element.type === "drawing_page")
+  const brokenPage = pages.find((page) => page.name === "broken")!
+  const healthyPage = pages.find((page) => page.name === "healthy")!
+
+  // Break only the first page's part view geometry selection.
+  for (const element of circuitJson) {
+    if (
+      element.type === "drawing_part_view" &&
+      element.drawing_page_id === brokenPage.drawing_page_id
+    ) {
+      element.source_group_id = "unavailable-group"
+      element.source_component_ids = []
+    }
+  }
+
+  const { dom, root, container, previousGlobals } = createDrawingViewerDom()
+  try {
+    await act(async () =>
+      root.render(<DrawingViewer circuitJson={circuitJson} />),
+    )
+    const deadline = Date.now() + 10000
+    while (container.querySelector('[role="status"]')) {
+      if (Date.now() > deadline) throw new Error("Drawing rendering timed out")
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+    }
+
+    // Broken page shows an alert while keeping the page selector interactive.
+    expect(container.querySelector('[role="alert"]')).not.toBeNull()
+    expect(container.querySelector("img")).toBeNull()
+    expect(container.querySelector("select")).not.toBeNull()
+
+    // Switching to the healthy page renders its drawing cleanly.
+    await selectPage({ container, dom, pageId: healthyPage.drawing_page_id })
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(container.querySelectorAll("img")).toHaveLength(1)
+    expect(container.querySelector("img")?.alt).toBe(
+      "Engineering drawing: Healthy sheet",
+    )
+
+    // Switching back to the broken page still shows its alert.
+    await selectPage({ container, dom, pageId: brokenPage.drawing_page_id })
+    expect(container.querySelector('[role="alert"]')).not.toBeNull()
+    expect(container.querySelector("img")).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    Object.assign(globalThis, previousGlobals)
+    dom.window.close()
+  }
+}, 20000)
